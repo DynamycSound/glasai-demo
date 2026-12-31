@@ -6,31 +6,239 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Demo: virtuelna recepcionerka</title>
 <style>
-  :root { color-scheme: light; }
+  :root { color-scheme: light; --ink: #1d2433; --soft: #566079; --line: #d5ddea; --accent: #1f5fd0; --stop: #c2303a; }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100dvh; display: flex; align-items: center; padding: 32px 24px 128px;
-         font: 18px/1.5 system-ui, sans-serif; color: #1d2433; background: #f3f6fb; }
+  body { margin: 0; padding: 48px 24px; font: 18px/1.5 system-ui, sans-serif; color: var(--ink); background: #f3f6fb; }
   main { width: 100%; max-width: 520px; margin: 0 auto; }
-  h1 { margin: 0 0 12px; font-size: clamp(30px, 8vw, 42px); line-height: 1.12; letter-spacing: -.02em; }
-  p { margin: 0 0 24px; }
-  h2 { margin: 32px 0 8px; font-size: 18px; }
+  h1 { margin: 0 0 12px; font-size: clamp(30px, 8vw, 42px); line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; }
+  h2 { margin: 48px 0 8px; font-size: 18px; }
+  p { margin: 0; text-wrap: pretty; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  #call { width: 100%; min-height: 60px; margin-top: 32px; border: 0; border-radius: 30px; font-size: 20px; font-weight: 600;
+          color: #fff; background: var(--accent); }
+  #call.live { background: var(--stop); }
+  #status { min-height: 54px; padding-top: 12px; text-align: center; color: var(--soft); font-variant-numeric: tabular-nums; }
   ul { margin: 0; padding: 0; list-style: none; }
-  li { padding: 12px 0; border-top: 1px solid #d5ddea; }
-  small { display: block; margin-top: 32px; font-size: 15px; color: #566079; }
+  li { padding: 12px 0; border-top: 1px solid var(--line); }
+  #calls li { padding: 16px 0; }
+  .head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
+  .what { font-weight: 600; overflow-wrap: anywhere; }
+  .what::first-letter { text-transform: uppercase; }
+  .soft { color: var(--soft); font-size: 16px; overflow-wrap: anywhere; }
+  .delete { flex: none; min-height: 48px; margin: -10px -12px 0 0; padding: 0 12px; border: 0; background: none; color: var(--stop); }
+  audio { display: block; width: 100%; margin-top: 12px; }
+  small { display: block; margin-top: 48px; font-size: 15px; color: var(--soft); }
 </style>
 </head>
 <body>
 <main>
-  <h1>Razgovarajte sa Minom</h1>
-  <p>Mina je virtuelna recepcionerka za frizerski salon Nebo. Dodirnite okruglo dugme dole desno, dozvolite mikrofon i pričajte kao preko telefona.</p>
-  <h2>Probajte, na primer:</h2>
+  <h1>Pozovite salon Nebo</h1>
+  <p>Javlja se Mina, virtuelna recepcionerka. Pričajte kao preko telefona.</p>
+  <button id="call" type="button">Pozovi</button>
+  <p id="status" role="status"></p>
+
+  <section id="history" hidden>
+    <h2>Vaši pozivi</h2>
+    <ul id="calls"></ul>
+  </section>
+
+  <h2>Probajte, na primer</h2>
   <ul>
-    <li>„Koliko košta žensko šišanje?“</li>
-    <li>„Da li radite subotom?“</li>
-    <li>„Zakazala bih feniranje za petak popodne.“</li>
+    <li>„Htela bih da zakažem šišanje.“</li>
+    <li>„Je l' imate nešto slobodno danas popodne?“</li>
+    <li>„Koliko košta feniranje?“</li>
   </ul>
-  <small>Ovo je demo. Cene i radno vreme su primeri, a termini se ne zakazuju zaista. Razgovori se snimaju radi testiranja, zato ne ostavljajte prave lične podatke.</small>
+
+  <small>Ovo je demo. Cene, radno vreme i slobodni termini su primeri, a termini se ne zakazuju zaista. Snimak i podaci iz liste ostaju samo na ovom uređaju dok ih ne obrišete. Tekst razgovora čuvamo radi testiranja, zato ne govorite prave lične podatke.</small>
 </main>
-<script src="https://cloud.livekit.io/embed-popup.js" data-lk-agent="CA_9qhGLR7z4A2Z"></script>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.js"
+        integrity="sha384-g+JnYDMRw2v8aUuqGfwPsYxX6Zm+G0OyBebeLZJV60vNdvpbiNvrywpMOVpM5j0b" crossorigin="anonymous"></script>
+<script>
+const AGENT_ID = "CA_9qhGLR7z4A2Z";
+// The endpoint LiveKit's own web widget uses. It only answers pages on the origins allowed in the agent's embed settings.
+const TOKEN_URL = "https://cloud-api.livekit.io/api/embed/connection-details";
+const ANSWER_TIMEOUT_MS = 25000;
+
+const $ = (id) => document.getElementById(id);
+const { Room, RoomEvent, Track } = LivekitClient;
+let call = null;
+
+/* Calls are kept in this browser only. */
+const db = new Promise((resolve, reject) => {
+  const open = indexedDB.open("glasai", 1);
+  open.onupgradeneeded = () => open.result.createObjectStore("calls", { keyPath: "id" });
+  open.onsuccess = () => resolve(open.result);
+  open.onerror = () => reject(open.error);
+});
+async function store(mode, action) {
+  const calls = (await db).transaction("calls", mode).objectStore("calls");
+  return new Promise((resolve, reject) => {
+    const request = action(calls);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`;
+const day = (date) => date.toLocaleDateString("sr-Latn-RS", { weekday: "long", day: "numeric", month: "long" });
+const element = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
+
+function callRow({ id, started, seconds, booking, audio, type }) {
+  const row = document.createElement("li");
+  const head = element("div", "head", "");
+  const text = document.createElement("div");
+  text.append(element("div", "what", booking ? booking.usluga : "Poziv bez zakazivanja"));
+  if (booking) {
+    text.append(element("div", "", `${day(new Date(`${booking.datum}T12:00`))} u ${booking.vreme}`));
+    text.append(element("div", "", `Ime: ${booking.ime}`));
+    if (booking.telefon) text.append(element("div", "", `Telefon: ${booking.telefon}`));
+    if (booking.napomena) text.append(element("div", "", `Napomena: ${booking.napomena}`));
+  }
+  const at = new Date(started).toLocaleString("sr-Latn-RS", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+  text.append(element("div", "soft", `Pozvano ${at}, trajalo ${clock(seconds)}`));
+
+  const remove = element("button", "delete", "Obriši");
+  remove.type = "button";
+  remove.setAttribute("aria-label", "Obriši poziv i snimak");
+  remove.onclick = async () => {
+    await store("readwrite", (calls) => calls.delete(id));
+    await showCalls();
+  };
+  head.append(text, remove);
+  row.append(head);
+
+  if (audio) {
+    const player = document.createElement("audio");
+    player.controls = true;
+    player.src = URL.createObjectURL(new Blob([audio], { type }));
+    // Browser recordings carry no length. Jumping far ahead once makes the player work it out.
+    player.onloadedmetadata = () => {
+      if (player.duration !== Infinity) return;
+      player.ontimeupdate = () => { player.ontimeupdate = null; player.currentTime = 0; };
+      player.currentTime = 1e7;
+    };
+    row.append(player);
+  }
+  return row;
+}
+
+async function showCalls() {
+  const calls = await store("readonly", (all) => all.getAll());
+  for (const player of $("calls").querySelectorAll("audio")) URL.revokeObjectURL(player.src);
+  $("calls").replaceChildren(...calls.sort((a, b) => b.started - a.started).map(callRow));
+  $("history").hidden = calls.length === 0;
+}
+
+/* Mixes both sides of the call into one recording. */
+function createRecorder(audioContext) {
+  const mix = audioContext.createMediaStreamDestination();
+  const recorder = new MediaRecorder(mix.stream);
+  const chunks = [];
+  recorder.ondataavailable = (event) => chunks.push(event.data);
+  recorder.start(1000);
+  return {
+    add: (track) => audioContext.createMediaStreamSource(new MediaStream([track])).connect(mix),
+    stop: () => new Promise((resolve) => {
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType });
+        resolve({ audio: await blob.arrayBuffer(), type: blob.type });
+      };
+      recorder.stop();
+    }),
+  };
+}
+
+function problem(error) {
+  if (error.name === "NotAllowedError") return "Mikrofon nije dozvoljen. Dozvolite ga u pregledaču i pozovite ponovo.";
+  if (error.name === "NotFoundError") return "Mikrofon nije pronađen.";
+  return "Veza nije uspela. Pokušajte ponovo za minut.";
+}
+
+async function startCall() {
+  if (!navigator.mediaDevices) {
+    $("status").textContent = "Ovde mikrofon ne radi. Otvorite link u pregledaču Chrome ili Safari.";
+    return;
+  }
+  const current = call = { room: new Room(), audioContext: new AudioContext(), booking: null, answered: 0 };
+  const { room } = current;
+  $("call").textContent = "Prekini";
+  $("call").classList.add("live");
+  $("status").textContent = "Pozivam...";
+
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+    if (track.kind !== Track.Kind.Audio) return;
+    document.body.append(track.attach());
+    current.recorder?.add(track.mediaStreamTrack);
+    if (current.answered) return;
+    current.answered = Date.now();
+    clearTimeout(current.timeout);
+    const tick = () => { $("status").textContent = `Na vezi ${clock((Date.now() - current.answered) / 1000)}`; };
+    tick();
+    current.timer = setInterval(tick, 1000);
+  });
+  room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((player) => player.remove()));
+  room.on(RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+    if (topic === "booking") current.booking = JSON.parse(new TextDecoder().decode(payload));
+  });
+  room.on(RoomEvent.Disconnected, () => endCall(current));
+
+  try {
+    const microphone = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    current.microphone = microphone.getAudioTracks()[0];
+    if (call !== current) return current.microphone.stop();
+    await current.audioContext.resume();
+    current.recorder = createRecorder(current.audioContext);
+    current.recorder.add(current.microphone);
+
+    const response = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent_id: AGENT_ID }),
+    });
+    if (!response.ok) throw new Error(`Token request failed: ${response.status}`);
+    const { serverUrl, participantToken } = await response.json();
+    if (call !== current) return;
+    await room.connect(serverUrl, participantToken);
+    if (call !== current) return room.disconnect();
+    await room.localParticipant.publishTrack(current.microphone, { source: Track.Source.Microphone });
+    if (!current.answered) {
+      current.timeout = setTimeout(() => endCall(current, "Niko se nije javio. Pokušajte ponovo za minut."), ANSWER_TIMEOUT_MS);
+    }
+  } catch (error) {
+    console.error(error);
+    endCall(current, problem(error));
+  }
+}
+
+async function endCall(ended, message = "Poziv je završen.") {
+  if (call !== ended) return;
+  call = null;
+  clearTimeout(ended.timeout);
+  clearInterval(ended.timer);
+  $("call").textContent = "Pozovi";
+  $("call").classList.remove("live");
+  $("status").textContent = message;
+
+  const recording = await ended.recorder?.stop();
+  ended.microphone?.stop();
+  ended.room.disconnect();
+  ended.audioContext.close();
+  if (!ended.answered) return;
+  await store("readwrite", (calls) => calls.put({
+    id: crypto.randomUUID(),
+    started: ended.answered,
+    seconds: (Date.now() - ended.answered) / 1000,
+    booking: ended.booking,
+    ...recording,
+  }));
+  await showCalls();
+}
+
+$("call").onclick = () => (call ? endCall(call) : startCall());
+showCalls();
+</script>
 </body>
 </html>
