@@ -24,10 +24,23 @@
   #calls li { padding: 16px 0; }
   .head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
   .what { font-weight: 600; overflow-wrap: anywhere; }
-  .what::first-letter { text-transform: uppercase; }
   .soft { color: var(--soft); font-size: 16px; overflow-wrap: anywhere; }
   .delete { flex: none; min-height: 48px; margin: -10px -12px 0 0; padding: 0 12px; border: 0; background: none; color: var(--stop); }
-  audio { display: block; width: 100%; margin-top: 12px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; margin: 12px 0 0; }
+  dt { color: var(--soft); }
+  dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  dd::first-letter { text-transform: uppercase; }
+  h3 { margin: 20px 0 8px; font-size: 16px; }
+  audio { display: block; width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: 16px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 0 4px 12px; font-weight: 400; text-align: right; }
+  th:first-child, td:first-child { padding-left: 0; text-align: left; }
+  th { color: var(--soft); font-size: 15px; }
+  #calendar td, #calendar th { padding: 8px 0 8px 12px; border-top: 1px solid var(--line); text-align: left; }
+  #calendar td:first-child, #calendar th:first-child { padding-left: 0; }
+  #calendar .mine td { font-weight: 600; color: var(--accent); }
+  select { width: 100%; min-height: 48px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; font: inherit; color: inherit; background: #fff; }
+  #free { padding: 12px 0; }
   small { display: block; margin-top: 48px; font-size: 15px; color: var(--soft); }
 </style>
 </head>
@@ -43,10 +56,20 @@
     <ul id="calls"></ul>
   </section>
 
+  <section id="calendar" hidden>
+    <h2 id="reserved">Rezervisani termini</h2>
+    <select id="day" aria-label="Dan"></select>
+    <p id="free"></p>
+    <table aria-labelledby="reserved"><tbody id="reservations"></tbody></table>
+    <h2 id="hours-title">Radno vreme</h2>
+    <table aria-labelledby="hours-title"><tbody id="hours"></tbody></table>
+  </section>
+
   <h2>Probajte, na primer</h2>
   <ul>
     <li>„Htela bih da zakažem šišanje.“</li>
-    <li>„Je l' imate nešto slobodno danas popodne?“</li>
+    <li>„Kad imate slobodno u ponedeljak?“</li>
+    <li>„Može muško šišanje u utorak u deset?“</li>
     <li>„Koliko košta feniranje?“</li>
   </ul>
 
@@ -84,47 +107,147 @@ const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seco
 const day = (date) => date.toLocaleDateString("sr-Latn-RS", { weekday: "long", day: "numeric", month: "long" });
 const element = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
 
-function callRow({ id, started, seconds, booking, audio, type }) {
+const number = (value, digits) => value.toLocaleString("sr-Latn-RS", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const SERVICES = [
+  ["ElevenLabs", "elevenlabs", (value) => `${number(value, 0)} kredita`, (value) => `${number(value, 0)} kredita`],
+  ["Deepgram", "deepgram", (value) => `$${number(value, 4)}`, (value) => `$${number(value, 2)}`],
+  ["LiveKit", "livekit", (value) => `${number(value, 1)} min`, (value) => `oko ${number(value, 0)} min`],
+  ["Gemini", "gemini", (value) => `$${number(value, 4)}`, null],
+];
+
+function costTable({ cost, left }) {
+  const table = element("table", "cost", "");
+  const add = (tag, texts) => table.insertRow().append(...texts.map((text) => element(tag, "", text)));
+  add("th", ["Servis", "Ovaj poziv", "Ostalo posle"]);
+  for (const [name, key, spent, remaining] of SERVICES) {
+    add("td", [name, spent(cost[key]), left[key] == null ? "nije poznato" : remaining(left[key])]);
+  }
+  return table;
+}
+
+function details({ booking, questions }) {
+  const list = document.createElement("dl");
+  const add = (label, value) => value && list.append(element("dt", "", label), element("dd", "", value));
+  add("Usluga", booking ? booking.usluga : "Nije zakazano");
+  if (booking) {
+    add("Datum", day(new Date(`${booking.datum}T12:00`)));
+    add("Vreme", booking.vreme);
+    add("Ime", booking.ime);
+    add("Telefon", booking.telefon);
+    add("Napomena", booking.napomena);
+  }
+  add("Pitanja", questions?.length ? questions.join("\n") : "Nije bilo pitanja");
+  return list;
+}
+
+function callRow(call) {
   const row = document.createElement("li");
   const head = element("div", "head", "");
-  const text = document.createElement("div");
-  text.append(element("div", "what", booking ? booking.usluga : "Poziv bez zakazivanja"));
-  if (booking) {
-    text.append(element("div", "", `${day(new Date(`${booking.datum}T12:00`))} u ${booking.vreme}`));
-    text.append(element("div", "", `Ime: ${booking.ime}`));
-    if (booking.telefon) text.append(element("div", "", `Telefon: ${booking.telefon}`));
-    if (booking.napomena) text.append(element("div", "", `Napomena: ${booking.napomena}`));
-  }
-  const at = new Date(started).toLocaleString("sr-Latn-RS", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
-  text.append(element("div", "soft", `Pozvano ${at}, trajalo ${clock(seconds)}`));
-
+  const at = new Date(call.started).toLocaleString("sr-Latn-RS", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+  const title = document.createElement("div");
+  title.append(element("div", "what", `Poziv ${at}`), element("div", "soft", `Trajanje ${clock(call.seconds)}`));
   const remove = element("button", "delete", "Obriši");
   remove.type = "button";
-  remove.setAttribute("aria-label", "Obriši poziv i snimak");
+  remove.setAttribute("aria-label", `Obriši poziv ${at}, snimak i termin`);
   remove.onclick = async () => {
-    await store("readwrite", (calls) => calls.delete(id));
+    await store("readwrite", (calls) => calls.delete(call.id));
     await showCalls();
   };
-  head.append(text, remove);
-  row.append(head);
+  head.append(title, remove);
+  row.append(head, details(call));
 
-  if (audio) {
+  if (call.audio) {
     const player = document.createElement("audio");
     player.controls = true;
-    player.src = URL.createObjectURL(new Blob([audio], { type }));
+    player.src = URL.createObjectURL(new Blob([call.audio], { type: call.type }));
     // Browser recordings carry no length. Jumping far ahead once makes the player work it out.
     player.onloadedmetadata = () => {
       if (player.duration !== Infinity) return;
       player.ontimeupdate = () => { player.ontimeupdate = null; player.currentTime = 0; };
       player.currentTime = 1e7;
     };
-    row.append(player);
+    row.append(element("h3", "", "Snimak"), player);
   }
+  if (call.spending) row.append(element("h3", "", "Cena poziva"), costTable(call.spending));
   return row;
 }
 
-async function showCalls() {
+/* The made-up reservations. The agent reads the same file, so she and this table always agree. */
+const calendar = fetch("termini.json").then((response) => {
+  if (!response.ok) throw new Error(`termini.json: ${response.status}`);
+  return response.json();
+});
+const isoDay = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const DAYS_SHOWN = 14;
+
+function openDays({ radno_vreme, praznici }) {
+  const today = new Date();
+  return Array.from({ length: DAYS_SHOWN }, (_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i, 12))
+    .filter((date) => radno_vreme[date.getDay()] && !praznici.includes(isoDay(date).slice(5)));
+}
+
+function dayPlan({ radno_vreme, nedelje }, date, bookings) {
+  const daysSince1970 = Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 864e5);
+  const week = nedelje[Math.floor((daysSince1970 - 4) / 7) % 2]; // 5 January 1970 was a Monday
+  const mine = bookings.filter((booking) => booking.datum === isoDay(date)).map((booking) => ({ ...booking, mine: true }));
+  const reserved = [...week[date.getDay()], ...mine].sort((a, b) => a.vreme.localeCompare(b.vreme));
+  const [opening, closing] = radno_vreme[date.getDay()];
+  const soonest = Date.now() + 36e5;
+  const free = [];
+  for (let minutes = opening * 60; minutes <= (closing - 1) * 60; minutes += 30) {
+    const time = clock(minutes).padStart(5, "0");
+    const start = new Date(date).setHours(0, minutes, 0, 0);
+    if (start > soonest && !reserved.some((booking) => booking.vreme === time)) free.push(time);
+  }
+  return { reserved, free };
+}
+
+const WEEKDAYS = ["Ponedeljak", "Utorak", "Sreda", "Četvrtak", "Petak", "Subota", "Nedelja"];
+
+function showHours({ radno_vreme, praznici }) {
+  const groups = [];
+  WEEKDAYS.forEach((name, i) => {
+    const open = radno_vreme[i + 1];
+    const text = open ? `${open[0]} do ${open[1]}` : "Ne radi";
+    const last = groups.at(-1);
+    if (last?.text === text) last.to = name.toLowerCase();
+    else groups.push({ from: name, text });
+  });
+  const rows = groups.map(({ from, to, text }) => [to ? `${from} do ${to}` : from, text]);
+  const holidays = praznici.map((monthDay) => new Date(`2027-${monthDay}T12:00`).toLocaleDateString("sr-Latn-RS", { day: "numeric", month: "long" }));
+  rows.push([`Praznici: ${holidays.join(", ")}`, "Ne radi"]);
+  $("hours").replaceChildren();
+  for (const texts of rows) $("hours").insertRow().append(...texts.map((text) => element("td", "", text)));
+}
+
+async function showCalendar(calls, jumpTo) {
+  const plan = await calendar;
+  showHours(plan);
+  const bookings = calls.map((past) => past.booking).filter(Boolean);
+  const days = openDays(plan);
+  const selected = jumpTo || $("day").value;
+  $("day").replaceChildren(...days.map((date) => new Option(day(date), isoDay(date))));
+  $("day").value = days.some((date) => isoDay(date) === selected) ? selected : isoDay(days[0]);
+  const draw = () => {
+    const { reserved, free } = dayPlan(plan, days[$("day").selectedIndex], bookings);
+    $("free").textContent = free.length ? `Slobodno: ${free.join(", ")}` : "Nema slobodnih termina.";
+    $("reservations").replaceChildren();
+    const add = (tag, texts) => {
+      const row = $("reservations").insertRow();
+      row.append(...texts.map((text) => element(tag, "", text)));
+      return row;
+    };
+    add("th", ["Vreme", "Usluga", "Ime"]);
+    for (const { vreme, usluga, ime, mine } of reserved) add("td", [vreme, usluga[0].toUpperCase() + usluga.slice(1), ime]).className = mine ? "mine" : "";
+  };
+  $("day").onchange = draw;
+  draw();
+  $("calendar").hidden = false;
+}
+
+async function showCalls(jumpTo) {
   const calls = await store("readonly", (all) => all.getAll());
+  showCalendar(calls, jumpTo).catch(console.error);
   for (const player of $("calls").querySelectorAll("audio")) URL.revokeObjectURL(player.src);
   $("calls").replaceChildren(...calls.sort((a, b) => b.started - a.started).map(callRow));
   $("history").hidden = calls.length === 0;
@@ -160,7 +283,7 @@ async function startCall() {
     $("status").textContent = "Ovde mikrofon ne radi. Otvorite link u pregledaču Chrome ili Safari.";
     return;
   }
-  const current = call = { room: new Room(), audioContext: new AudioContext(), booking: null, answered: 0 };
+  const current = call = { room: new Room(), audioContext: new AudioContext(), booking: null, questions: [], spending: null, answered: 0 };
   const { room } = current;
   $("call").textContent = "Prekini";
   $("call").classList.add("live");
@@ -179,7 +302,8 @@ async function startCall() {
   });
   room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((player) => player.remove()));
   room.on(RoomEvent.DataReceived, (payload, participant, kind, topic) => {
-    if (topic === "booking") current.booking = JSON.parse(new TextDecoder().decode(payload));
+    const field = { booking: "booking", questions: "questions", cost: "spending" }[topic];
+    if (field) current[field] = JSON.parse(new TextDecoder().decode(payload));
   });
   room.on(RoomEvent.Disconnected, () => endCall(current));
 
@@ -193,10 +317,14 @@ async function startCall() {
     current.recorder = createRecorder(current.audioContext);
     current.recorder.add(current.microphone);
 
+    const earlier = (await store("readonly", (all) => all.getAll())).map((past) => past.booking).filter(Boolean);
     const response = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agent_id: AGENT_ID }),
+      body: JSON.stringify({
+        agent_id: AGENT_ID,
+        participant_attributes: { rezervisano: earlier.map(({ datum, vreme }) => `${datum}T${vreme}`).join(",") },
+      }),
     });
     if (!response.ok) throw new Error(`Token request failed: ${response.status}`);
     const { serverUrl, participantToken } = await response.json();
@@ -232,9 +360,11 @@ async function endCall(ended, message = "Poziv je završen.") {
     started: ended.answered,
     seconds: (Date.now() - ended.answered) / 1000,
     booking: ended.booking,
+    questions: ended.questions,
+    spending: ended.spending,
     ...recording,
   }));
-  await showCalls();
+  await showCalls(ended.booking?.datum);
 }
 
 $("call").onclick = () => (call ? endCall(call) : startCall());
